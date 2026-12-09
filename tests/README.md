@@ -32,3 +32,9 @@ The tests are organized by API object, and some tests are further organized, as 
     8. CeedOperator H(div) and H(curl) tests\
     9. CeedOperatorAtPoints tests
 
+
+Custom regression tests:
+
+- `t367-basis`: MAGMA non-tensor shared-memory fallback (renumbered from custom t366; upstream t366 is preserved).
+- `t527-operator`: CUDA active-input QFunction assembly initialization.
+- `t011-code-protection`: protected source handling; distinct from upstream `t011-ceed`.
