@@ -34,6 +34,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 
+#include <chrono>
 #include <cstdlib>
 #include <fstream>
 #include <iomanip>
@@ -46,9 +47,51 @@
 #endif
 
 #include "ceed-cuda-common.h"
+#include "ceed-cuda-cache.h"
 #ifdef CEED_EMBEDDED_JIT
 #include "../../interface/ceed-jit-source-embedded.h"
+struct CeedEmbeddedJitGuard {
+  Ceed ceed;
+  void *handle = nullptr;
+  ~CeedEmbeddedJitGuard() { CeedEmbeddedJitClose(ceed, &handle); }
+};
 #endif
+
+struct CeedCudaJitOptionsGuard {
+  const char **opts;
+  int count;
+  ~CeedCudaJitOptionsGuard() {
+    for (int i = 0; i < count; i++) CeedFree(&opts[i]);
+    CeedFree(&opts);
+  }
+};
+
+// Opt-in diagnostics: no clocks or cache messages when CEED_DEBUG/cache is disabled.
+struct CeedCudaCacheTiming {
+  using Clock = std::chrono::steady_clock;
+  Ceed ceed;
+  bool enabled;
+  size_t source_bytes;
+  Clock::time_point begin, last;
+  const char *status = "unavailable";
+  double prepare = 0, key = 0, read = 0, module = 0, nvrtc = 0, publish = 0;
+  CeedCudaCacheTiming(Ceed ceed, bool enabled, size_t source_bytes, Clock::time_point begin)
+      : ceed(ceed), enabled(enabled), source_bytes(source_bytes), begin(begin), last(begin) {}
+  void Start() { if (enabled) last = Clock::now(); }
+  void Mark(double &value) {
+    if (!enabled) return;
+    const auto now = Clock::now();
+    value = std::chrono::duration<double, std::milli>(now - last).count();
+    last = now;
+  }
+  ~CeedCudaCacheTiming() {
+    if (enabled) {
+      const double total = std::chrono::duration<double, std::milli>(Clock::now() - begin).count();
+      CeedDebug(ceed, "CUDA JIT cache timing: status=%s source_bytes=%zu prepare_ms=%.3f key_ms=%.3f read_ms=%.3f module_ms=%.3f nvrtc_ms=%.3f publish_ms=%.3f total_ms=%.3f\n",
+                status, source_bytes, prepare, key, read, module, nvrtc, publish, total);
+    }
+  }
+};
 
 const char *CeedCudaDir = CEED_CUDA_DIR;
 
@@ -179,61 +222,66 @@ static int CeedCompileCore_Cuda(Ceed ceed, const char *source, const char *name,
   // Add string source argument provided in call
   code << source;
 
-  // Compile kernel
-#ifndef CEED_EMBEDDED_JIT
-  CeedDebug256(ceed, CEED_DEBUG_COLOR_SUCCESS, "---------- ATTEMPTING TO COMPILE JIT SOURCE ----------\n");
-  CeedDebug(ceed, "Name:\n  %s\n", name);
-  CeedDebug(ceed, "Source:\n%s\n", code.str().c_str());
-  CeedDebug256(ceed, CEED_DEBUG_COLOR_SUCCESS, "---------- END OF JIT SOURCE ----------\n");
-
-#endif
-  // Protected sources must never be written to disk.
-#ifndef CEED_CODE_PROTECTION
-  if (CeedDebugFlag(ceed)) {
-    // LCOV_EXCL_START
-    // Create filename with path and 'function_' prefix with uuid
-    std::random_device         r;
-    std::default_random_engine gen(r());
-    // Place lower bound for uniformity of ids
-    std::uniform_int_distribution<CeedInt> dist(1000000000);
-    const CeedInt                          build_id = dist(gen);
-    std::string                            filename_cpp;
-
-    {
-      const char *dir;
-
-      CeedCallBackend(CeedGetCacheDir(ceed, &dir));
-      filename_cpp = std::string(dir) + "/function_" + std::to_string(build_id) + "_" + name + ".cu";
-      CeedCallBackend(CeedRestoreCacheDir(ceed, &dir));
-    }
-
-    // Write code to temp file
-    FILE *file = fopen(filename_cpp.c_str(), "w");
-
-    CeedCheck(file, ceed, CEED_ERROR_BACKEND, "Failed to create file. Write access is required for cpu-jit");
-    fputs(code.str().c_str(), file);
-    fclose(file);
-    // LCOV_EXCL_STOP
-  }
-
-
-#endif
+  const std::string code_str = code.str();
+  const bool profile = CeedDebugFlag(ceed) && CeedCudaCacheEnabled();
+  const auto jit_begin = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
+  const char **opts;
+  int num_opts;
+  CeedCallBackend(CeedJitGetOpts_Cuda(ceed, &opts, &num_opts));
   if (!using_clang) {
-    const char **opts;
-    int num_opts;
-    CeedCallBackend(CeedJitGetOpts_Cuda(ceed, &opts, &num_opts));
+    const bool cache_enabled = CeedCudaCacheEnabled();
+    CeedCudaCacheTiming timing(ceed, cache_enabled && profile, code_str.size(), jit_begin);
+    CeedCudaJitOptionsGuard options_guard{opts, num_opts};
+    int num_headers = 0;
+    const char **headers = nullptr, **header_names = nullptr;
 #ifdef CEED_EMBEDDED_JIT
-    void *embedded_handle = nullptr;
-    int num_headers;
-    const char **headers, **header_names;
-    CeedCallBackend(CeedEmbeddedJitOpen(ceed, &num_headers, &header_names, &headers, &embedded_handle));
-    const auto create_result = nvrtcCreateProgram(&prog, code.str().c_str(), name, num_headers, headers, header_names);
-    CeedEmbeddedJitClose(ceed, &embedded_handle);
-    CeedCallNvrtc(ceed, create_result);
+    CeedEmbeddedJitGuard embedded{ceed};
+    CeedCallBackend(CeedEmbeddedJitOpen(ceed, &num_headers, &header_names, &headers, &embedded.handle));
+#endif
+    const auto compiler = cache_enabled ? CeedCudaCacheCompiler() : std::string();
+    timing.Mark(timing.prepare);
+    const auto cache_key = cache_enabled ? CeedCudaCacheKey(code_str, compiler, num_headers, header_names, headers, num_opts, opts) : std::string();
+    timing.Mark(timing.key);
+    if (!cache_key.empty()) {
+      timing.status = "miss";
+      std::vector<char> cached_binary;
+      const auto read = CeedCudaCacheLoad(cache_key, cached_binary);
+      timing.Mark(timing.read);
+      if (read == CeedCudaCacheRead::valid) {
+        CUmodule cached_module = nullptr;
+        const auto loaded = cuModuleLoadData(&cached_module, cached_binary.data());
+        timing.Mark(timing.module);
+        if (loaded == CUDA_SUCCESS) {
+          timing.status = "hit";
+          *module = cached_module;
+          *is_compile_good = true;
+          CeedDebug(ceed, "CUDA JIT cache hit\n");
+          return CEED_ERROR_SUCCESS;
+        }
+      }
+      if (read != CeedCudaCacheRead::missing) {
+        timing.status = "rejected";
+        CeedDebug(ceed, "CUDA JIT cache rejected; compiling normally\n");
+        CeedCudaCacheDiscard(cache_key);
+      }
+      CeedDebug(ceed, "CUDA JIT cache miss\n");
+    } else if (cache_enabled) {
+      CeedDebug(ceed, "CUDA JIT cache unavailable (unverified dependencies or cache/compiler identity unavailable)\n");
+    }
+    // Emit the compile marker only when actually invoking NVRTC, never on a hit.
+    CeedDebug256(ceed, CEED_DEBUG_COLOR_SUCCESS, "---------- ATTEMPTING TO COMPILE JIT SOURCE ----------\n");
+#ifndef CEED_EMBEDDED_JIT
+    CeedDebug(ceed, "Name:\n  %s\n", name);
+    CeedDebug(ceed, "Source:\n%s\n", code_str.c_str());
+    CeedDebug256(ceed, CEED_DEBUG_COLOR_SUCCESS, "---------- END OF JIT SOURCE ----------\n");
+#endif
+#ifdef CEED_EMBEDDED_JIT
+    CeedCallNvrtc(ceed, nvrtcCreateProgram(&prog, code_str.c_str(), "kernel", num_headers, headers, header_names));
 #else
-    CeedCallNvrtc(ceed, nvrtcCreateProgram(&prog, code.str().c_str(), NULL, 0, NULL, NULL));
+    CeedCallNvrtc(ceed, nvrtcCreateProgram(&prog, code_str.c_str(), NULL, 0, NULL, NULL));
 #endif
 
+#ifndef CEED_EMBEDDED_JIT
     if (CeedDebugFlag(ceed)) {
       // LCOV_EXCL_START
       CeedDebug256(ceed, CEED_DEBUG_COLOR_SUCCESS, "---------- JiT COMPILER OPTIONS ----------\n");
@@ -242,13 +290,19 @@ static int CeedCompileCore_Cuda(Ceed ceed, const char *source, const char *name,
       CeedDebug256(ceed, CEED_DEBUG_COLOR_SUCCESS, "---------- END OF JiT COMPILER OPTIONS ----------\n");
       // LCOV_EXCL_STOP
     }
+#endif
+    timing.Start();
     nvrtcResult result = nvrtcCompileProgram(prog, num_opts, opts);
-
-    for (CeedInt i = 0; i < num_opts; i++) CeedCallBackend(CeedFree(&opts[i]));
-    CeedCallBackend(CeedFree(&opts));
+    timing.Mark(timing.nvrtc);
 
     *is_compile_good = result == NVRTC_SUCCESS;
     if (!*is_compile_good) {
+#ifdef CEED_EMBEDDED_JIT
+      CeedCallNvrtc(ceed, nvrtcDestroyProgram(&prog));
+      if (throw_error) return CeedError(ceed, CEED_ERROR_BACKEND, "Protected CUDA JIT compilation failed: %s", nvrtcGetErrorString(result));
+      CeedDebug(ceed, "Protected CUDA JIT compilation failed; backend may fall back\n");
+      return CEED_ERROR_SUCCESS;
+#else
       // LCOV_EXCL_START
       char  *log;
       size_t log_size;
@@ -267,6 +321,7 @@ static int CeedCompileCore_Cuda(Ceed ceed, const char *source, const char *name,
         return CEED_ERROR_SUCCESS;
       }
       // LCOV_EXCL_STOP
+#endif
     }
 
 #if CUDA_VERSION >= 11010
@@ -280,9 +335,23 @@ static int CeedCompileCore_Cuda(Ceed ceed, const char *source, const char *name,
 #endif
     CeedCallNvrtc(ceed, nvrtcDestroyProgram(&prog));
     CeedCallCuda(ceed, cuModuleLoadData(module, ptx));
+    timing.Start();
+    // Do not publish a result if application headers changed while NVRTC was reading them.
+    if (!cache_key.empty() && cache_key == CeedCudaCacheKey(code_str, compiler, num_headers, header_names, headers, num_opts, opts)) {
+      const auto written = CeedCudaCacheStore(cache_key, ptx, ptx_size);
+      if (written == CeedCudaCacheWrite::stored) {
+        CeedDebug(ceed, "CUDA JIT cache stored (%zu bytes)\n", ptx_size);
+      } else if (written == CeedCudaCacheWrite::failed) {
+        CeedDebug(ceed, "CUDA JIT cache write failed; continuing without persistence\n");
+      } else if (written == CeedCudaCacheWrite::oversized) {
+        CeedDebug(ceed, "CUDA JIT cache skipped (entry exceeds 8 MiB)\n");
+      }
+    }
+    timing.Mark(timing.publish);
     CeedCallBackend(CeedFree(&ptx));
     return CEED_ERROR_SUCCESS;
   } else {
+    CeedCudaJitOptionsGuard options_guard{opts, num_opts};
 #ifdef _WIN32
     return CeedError(ceed, CEED_ERROR_UNSUPPORTED, "Clang/Rust CUDA JIT requires a POSIX host; use NVRTC on Windows");
 #else
