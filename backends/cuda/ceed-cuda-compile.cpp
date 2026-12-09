@@ -7,13 +7,27 @@
 
 #include "ceed-cuda-compile.h"
 
+#ifdef _WIN32
+#include <direct.h>
+#include <process.h>
+#define popen _popen
+#define pclose _pclose
+#define mkdir(path, mode) _mkdir(path)
+#define setenv(name, value, overwrite) _putenv_s(name, value)
+#define chmod(path, mode) 0
+#endif
+
 #include <ceed.h>
 #include <ceed/backend.h>
 #include <ceed/jit-tools.h>
+#ifndef _WIN32
 #include <ceed/gen-system.hpp>
+#endif
 #include <cuda_runtime.h>
-#include <dirent.h>
 #include <nvrtc.h>
+#ifndef _WIN32
+#include <dirent.h>
+#endif
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -27,6 +41,9 @@
 #include <random>
 #include <sstream>
 #include <string>
+#ifdef _WIN32
+#include <filesystem>
+#endif
 
 #include "ceed-cuda-common.h"
 
@@ -246,7 +263,11 @@ static int CeedCompileCore_Cuda(Ceed ceed, const char *source, const char *name,
     CeedCallCuda(ceed, cuModuleLoadData(module, ptx));
     CeedCallBackend(CeedFree(&ptx));
     return CEED_ERROR_SUCCESS;
+#endif
   } else {
+#ifdef _WIN32
+    return CeedError(ceed, CEED_ERROR_UNSUPPORTED, "Clang/Rust CUDA JIT requires a POSIX host; use NVRTC on Windows");
+#else
     std::random_device         r;
     std::default_random_engine gen(r());
     // Place lower bound for uniformity of ids

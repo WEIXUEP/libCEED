@@ -91,7 +91,10 @@ static int CeedBasisApplyCore_Ref(CeedBasis basis, bool apply_add, CeedInt num_e
           }
 
           CeedInt           pre = num_comp * CeedIntPow(P, dim - 1), post = num_elem;
-          CeedScalar        tmp[2][num_elem * num_comp * Q * CeedIntPow(P > Q ? P : Q, dim - 1)];
+          CeedScalar *tmp[2];
+          const CeedInt tmp_size = num_elem * num_comp * Q * CeedIntPow(P > Q ? P : Q, dim - 1);
+          CeedCallBackend(CeedMalloc(tmp_size, &tmp[0]));
+          CeedCallBackend(CeedMalloc(tmp_size, &tmp[1]));
           const CeedScalar *interp_1d;
           CeedSymmetryType  interp_1d_symmetry;
           const CeedScalar *interp_1d_even = NULL, *interp_1d_odd = NULL;
@@ -118,6 +121,8 @@ static int CeedBasisApplyCore_Ref(CeedBasis basis, bool apply_add, CeedInt num_e
             pre /= P;
             post *= Q;
           }
+          CeedCallBackend(CeedFree(&tmp[0]));
+          CeedCallBackend(CeedFree(&tmp[1]));
         }
       } break;
       // Evaluate the gradient to/from quadrature points
@@ -166,8 +171,12 @@ static int CeedBasisApplyCore_Ref(CeedBasis basis, bool apply_add, CeedInt num_e
             post *= Q;
           }
         } else if (has_collocated_grad && dim == 3) {  // Use Collocated gradient to cut FLOPs
-          CeedScalar        tmp[2][num_elem * num_comp * Q * CeedIntPow(P > Q ? P : Q, dim - 1)];
-          CeedScalar        interp[num_elem * num_comp * Q * CeedIntPow(P > Q ? P : Q, dim - 1)];
+          CeedScalar *tmp[2];
+          const CeedInt tmp_size = num_elem * num_comp * Q * CeedIntPow(P > Q ? P : Q, dim - 1);
+          CeedCallBackend(CeedMalloc(tmp_size, &tmp[0]));
+          CeedCallBackend(CeedMalloc(tmp_size, &tmp[1]));
+          CeedScalar *interp;
+          CeedCallBackend(CeedMalloc(tmp_size, &interp));
           CeedSymmetryType  interp_1d_symmetry;
           const CeedScalar *interp_1d;
           const CeedScalar *interp_1d_even = NULL, *interp_1d_odd = NULL;
@@ -247,6 +256,9 @@ static int CeedBasisApplyCore_Ref(CeedBasis basis, bool apply_add, CeedInt num_e
               post *= Q;
             }
           }
+          CeedCallBackend(CeedFree(&tmp[0]));
+          CeedCallBackend(CeedFree(&tmp[1]));
+          CeedCallBackend(CeedFree(&interp));
         } else {  // Underintegration, P > Q
           CeedSymmetryType  interp_1d_symmetry;
           const CeedScalar *interp_1d;
@@ -277,7 +289,10 @@ static int CeedBasisApplyCore_Ref(CeedBasis basis, bool apply_add, CeedInt num_e
             P = Q_1d;
             Q = P_1d;
           }
-          CeedScalar tmp[2][num_elem * num_comp * Q * CeedIntPow(P > Q ? P : Q, dim - 1)];
+          CeedScalar *tmp[2];
+          const CeedInt tmp_size = num_elem * num_comp * Q * CeedIntPow(P > Q ? P : Q, dim - 1);
+          CeedCallBackend(CeedMalloc(tmp_size, &tmp[0]));
+          CeedCallBackend(CeedMalloc(tmp_size, &tmp[1]));
 
           // Dim**2 contractions, apply grad when pass == dim
           for (CeedInt p = 0; p < dim; p++) {
@@ -302,6 +317,8 @@ static int CeedBasisApplyCore_Ref(CeedBasis basis, bool apply_add, CeedInt num_e
               post *= Q;
             }
           }
+          CeedCallBackend(CeedFree(&tmp[0]));
+          CeedCallBackend(CeedFree(&tmp[1]));
         }
       } break;
       // Retrieve interpolation weights

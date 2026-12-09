@@ -126,11 +126,15 @@ int CeedTensorContractApplyEvenOdd(CeedTensorContract contract, CeedInt A, CeedI
                                    const CeedScalar *restrict u, CeedScalar *restrict v) {
   const CeedInt B_half = (B + 1) / 2;
   const CeedInt J_half = (J + 1) / 2;
-  CeedScalar    u_even[A * B_half * C], u_odd[A * B_half * C];
-  CeedScalar    w_even[A * J_half * C], w_odd[A * J_half * C];
+  CeedScalar *u_even, *u_odd, *w_even, *w_odd;
 
   CeedCheck(symmetry_type == CEED_SYMMETRY_SYMMETRIC || symmetry_type == CEED_SYMMETRY_ANTISYMMETRIC, CeedTensorContractReturnCeed(contract),
             CEED_ERROR_MINOR, "Invalid symmetry type for even-odd application of TensorContraction");
+
+  CeedCall(CeedMalloc(A * B_half * C, &u_even));
+  CeedCall(CeedMalloc(A * B_half * C, &u_odd));
+  CeedCall(CeedMalloc(A * J_half * C, &w_even));
+  CeedCall(CeedMalloc(A * J_half * C, &w_odd));
 
   for (CeedInt a = 0; a < A; a++) {
     for (CeedInt b = 0; b < B / 2; b++) {
@@ -202,6 +206,10 @@ int CeedTensorContractApplyEvenOdd(CeedTensorContract contract, CeedInt A, CeedI
       }
     }
   }
+  CeedCall(CeedFree(&u_even));
+  CeedCall(CeedFree(&u_odd));
+  CeedCall(CeedFree(&w_even));
+  CeedCall(CeedFree(&w_odd));
   return CEED_ERROR_SUCCESS;
 }
 

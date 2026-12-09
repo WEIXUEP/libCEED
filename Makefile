@@ -9,6 +9,29 @@
 # Configuration
 # ------------------------------------------------------------
 
+# Windows/MSVC defaults. Override any of these on the make command line.
+IS_MSVC ?= $(if $(or $(filter Windows_NT,$(OS)),$(filter MINGW% MSYS%,$(shell uname -s))),1,0)
+ifeq ($(IS_MSVC),1)
+prefix ?= K:/Project_WXP/git/libCEED/build_windows
+LDFLAGS ?= /machine:x64
+STATIC ?= 1
+else
+prefix ?= /usr/local
+LDFLAGS ?=
+STATIC ?=
+endif
+PEDANTIC ?=
+CMAKE_BUILD_TYPE_FLAG ?= MD
+CUDA_ARCH ?= $(if $(filter 1,$(IS_MSVC)),sm_86,)
+CUDA_TARGETS ?=
+ifeq ($(IS_MSVC),1)
+  CC ?= D:/Program_Professional/Microsoft\ Visual\ Studio/2022/BuildTools/VC/Tools/MSVC/14.43.34808/bin/Hostx64/x64/cl.exe
+  CXX ?= $(CC)
+  LINK ?= D:/Program_Professional/Microsoft\ Visual\ Studio/2022/BuildTools/VC/Tools/MSVC/14.43.34808/bin/Hostx64/x64/link.exe
+  AR ?= D:/Program_Professional/Microsoft\ Visual\ Studio/2022/BuildTools/VC/Tools/MSVC/14.43.34808/bin/Hostx64/x64/lib.exe
+  ARFLAGS ?= /NOLOGO /OUT:$@
+endif
+
 # config.mk stores cached configuration variables
 CONFIG ?= config.mk
 -include $(CONFIG)
@@ -36,7 +59,6 @@ CEED_CACHE_BASE_DIR ?= $(XDG_CACHE_HOME)
 
 DARWIN := $(filter Darwin,$(shell uname -s))
 
-
 # ------------------------------------------------------------
 # Root directories for backend dependencies
 # ------------------------------------------------------------
@@ -45,10 +67,8 @@ DARWIN := $(filter Darwin,$(shell uname -s))
 XSMM_DIR ?= ../libxsmm
 
 # Often /opt/cuda or /usr/local/cuda, but sometimes present on machines that don't support CUDA
-CUDA_DIR  ?=
-CUDA_ARCH ?=
-CUDA_TARGETS ?=
-
+CUDA_DIR  ?= $(CUDA_PATH)
+CUDA_DIR  := $(patsubst %;,%,$(CUDA_DIR))
 # Often /opt/rocm, but sometimes present on machines that don't support HIP
 ROCM_DIR ?=
 HIP_ARCH ?=
@@ -56,12 +76,38 @@ HIP_ARCH ?=
 # env variable MAGMA_DIR can be used too
 MAGMA_DIR ?= ../magma
 
-
 # ------------------------------------------------------------
 # Compiler flags
 # ------------------------------------------------------------
 
+ifeq ($(IS_MSVC),1)
+  export MSYS2_ARG_CONV_EXCL := *
+  native_path = $(shell cygpath -m $(1))
+else
+  native_path = $(1)
+endif
+
 # Detect user compiler options and set defaults
+ifeq ($(IS_MSVC),1)
+  ifeq (,$(filter-out undefined default,$(origin CC)))
+    CC = D:/Program_Professional/Microsoft\ Visual\ Studio/2022/BuildTools/VC/Tools/MSVC/14.43.34808/bin/Hostx64/x64/cl.exe
+  endif
+  ifeq (,$(filter-out undefined default,$(origin CXX)))
+    CXX = $(CC)
+  endif
+  ifeq (,$(filter-out undefined default,$(origin LINK)))
+    LINK = D:/Program_Professional/Microsoft\ Visual\ Studio/2022/BuildTools/VC/Tools/MSVC/14.43.34808/bin/Hostx64/x64/link.exe
+  endif
+  ifeq (,$(filter-out undefined default,$(origin AR)))
+    AR = D:/Program_Professional/Microsoft\ Visual\ Studio/2022/BuildTools/VC/Tools/MSVC/14.43.34808/bin/Hostx64/x64/lib.exe
+  endif
+  ifeq (,$(filter-out undefined default,$(origin ARFLAGS)))
+    ARFLAGS = /NOLOGO /OUT:$@
+  endif
+  ifeq (,$(filter-out undefined default,$(origin FC)))
+    FC =
+  endif
+else
 ifeq (,$(filter-out undefined default,$(origin CC)))
   CC = gcc
 endif
@@ -80,9 +126,25 @@ endif
 ifeq (,$(filter-out undefined default,$(origin ARFLAGS)))
   ARFLAGS = $(if $(DARWIN),cr,crD)
 endif
+endif
+
+$(info Windows/MSVC build configuration:)
+$(info   IS_MSVC=$(IS_MSVC))
+$(info   prefix=$(prefix))
+$(info   LDFLAGS=$(LDFLAGS))
+$(info   STATIC=$(STATIC))
+$(info   PEDANTIC=$(PEDANTIC))
+$(info   CMAKE_BUILD_TYPE_FLAG=$(CMAKE_BUILD_TYPE_FLAG))
+$(info   CUDA_ARCH=$(CUDA_ARCH))
+$(info   CC=$(CC))
+$(info   CXX=$(CXX))
+$(info   LINK=$(LINK))
+$(info   AR=$(AR))
+$(info   ARFLAGS=$(ARFLAGS))
+
 # chipStar sets HIP_DIR instead of ROCM_DIR
 ROCM_DIR ?= ${HIP_DIR}
-NVCC ?= $(CUDA_DIR)/bin/nvcc
+NVCC ?= $(if $(filter 1,$(IS_MSVC)),"$(CUDA_DIR)/bin/nvcc",$(CUDA_DIR)/bin/nvcc)
 NVCC_CXX ?= $(CXX)
 HIPCC ?= $(ROCM_DIR)/bin/hipcc
 SYCLCXX ?= $(CXX)
@@ -102,6 +164,7 @@ ifneq ($(ROCM_DIR),)
     endif
   endif
 endif
+
 # ASAN must be left empty if you don't want to use it
 ASAN ?=
 
@@ -121,16 +184,19 @@ V ?= $(VERBOSE)
 AFLAGS ?= -fsanitize=address #-fsanitize=undefined -fno-omit-frame-pointer
 
 # Note: Intel oneAPI C/C++ compiler is now icx/icpx
+ifeq ($(IS_MSVC),1)
+CC_VENDOR := msvc
+FC_VENDOR :=
+else
 CC_VENDOR := $(firstword $(filter gcc (GCC) clang cc icc icc_orig oneAPI XL emcc,$(subst -, ,$(shell $(CC) --version))))
 CC_VENDOR := $(subst (GCC),gcc,$(subst icc_orig,icc,$(CC_VENDOR)))
 CC_VENDOR := $(if $(filter cc,$(CC_VENDOR)),gcc,$(CC_VENDOR))
 FC_VENDOR := $(if $(FC),$(firstword $(filter GNU ifort ifx XL,$(shell $(FC) --version 2>&1 || $(FC) -qversion))))
-
-# Host architecture for setting appropriate flags
-UNAME_M := $(shell uname -m)
+endif
 
 # Default extra flags by vendor
 # GCC: use -march=native only on x86 (where -mcpu doesn't exist); use -mcpu=native elsewhere
+UNAME_M := $(shell uname -m)
 MARCHFLAG.gcc           := $(if $(filter x86_64 i%86,$(UNAME_M)),-march=native,-mcpu=native)
 MARCHFLAG.clang         := $(MARCHFLAG.gcc)
 MARCHFLAG.icc           :=
@@ -158,12 +224,14 @@ CFLAGS.icc              := $(CFLAGS.gcc)
 CFLAGS.oneAPI           := $(CFLAGS.clang)
 CFLAGS.XL               := $(if $(STATIC),,-qpic) -MMD
 CFLAGS.emcc             := $(CFLAGS.clang)
+CFLAGS.msvc             := /nologo /std:c11
 CXXFLAGS.gcc            := $(if $(STATIC),,-fPIC) -std=c++11 -Wall -Wextra -Wno-unused-parameter -MMD -MP
 CXXFLAGS.clang          := $(CXXFLAGS.gcc)
 CXXFLAGS.icc            := $(CXXFLAGS.gcc)
 CXXFLAGS.oneAPI         := $(CXXFLAGS.clang)
 CXXFLAGS.XL             := $(if $(STATIC),,-qpic) -std=c++11 -MMD
 CXXFLAGS.emcc           := $(CXXFLAGS.clang)
+CXXFLAGS.msvc           := /nologo /std:c++17 /W3 /EHsc
 FFLAGS.GNU              := $(if $(STATIC),,-fPIC) -cpp -Wall -Wextra -Wno-unused-parameter -Wno-unused-dummy-argument -MMD -MP
 FFLAGS.ifort            := $(if $(STATIC),,-fPIC) -cpp
 FFLAGS.ifx              := $(FFLAGS.ifort)
@@ -172,10 +240,16 @@ FFLAGS.XL               := $(if $(STATIC),,-qpic) -ffree-form -qpreprocess -qext
 # This check works with compilers that use gcc and clang.  It fails with some
 # compilers; e.g., xlc apparently ignores all options when -E is passed, thus
 # succeeds with any flags.  Users can pass MARCHFLAG=... if desired.
+ifeq ($(IS_MSVC),1)
+cc_check_flag =
+else
 cc_check_flag = $(shell $(CC) -E -Werror $(1) -x c /dev/null > /dev/null 2>&1 && echo 1)
+endif
 MARCHFLAG := $(MARCHFLAG.$(CC_VENDOR))
+ifneq ($(IS_MSVC),1)
 MARCHFLAG := $(if $(call cc_check_flag,$(MARCHFLAG)),$(MARCHFLAG),-mcpu=native)
 MARCHFLAG := $(if $(call cc_check_flag,$(MARCHFLAG)),$(MARCHFLAG))
+endif
 
 OMP_SIMD_FLAG := $(OMP_SIMD_FLAG.$(CC_VENDOR))
 OMP_SIMD_FLAG := $(if $(call cc_check_flag,$(OMP_SIMD_FLAG)),$(OMP_SIMD_FLAG))
@@ -185,16 +259,37 @@ PEDANTIC      ?=
 PEDANTICFLAGS ?= -Werror -pedantic
 
 # Compiler flags
-OPT    ?= -O $(MARCHFLAG) $(OPT.$(CC_VENDOR)) $(OMP_SIMD_FLAG)
+ifeq ($(IS_MSVC),1)
+  ifneq ($(filter MD MDd,$(CMAKE_BUILD_TYPE_FLAG)),$(CMAKE_BUILD_TYPE_FLAG))
+    $(error CMAKE_BUILD_TYPE_FLAG must be MD or MDd (got '$(CMAKE_BUILD_TYPE_FLAG)'))
+  endif
+  MSVC_RUNTIME_FLAG := /$(CMAKE_BUILD_TYPE_FLAG)
+  MSVC_ITERATOR_FLAG := /D_ITERATOR_DEBUG_LEVEL=$(if $(filter MDd,$(CMAKE_BUILD_TYPE_FLAG)),2,0)
+endif
+ifeq ($(IS_MSVC),1)
+OPT ?= /O2
+else
+OPT ?= -O $(MARCHFLAG) $(OPT.$(CC_VENDOR)) $(OMP_SIMD_FLAG)
+endif
 CFLAGS ?= $(OPT) $(CFLAGS.$(CC_VENDOR)) $(if $(PEDANTIC),$(PEDANTICFLAGS))
 CXXFLAGS ?= $(OPT) $(CXXFLAGS.$(CC_VENDOR)) $(if $(PEDANTIC),$(PEDANTICFLAGS))
+ifeq ($(IS_MSVC),1)
+  CFLAGS += $(MSVC_RUNTIME_FLAG) $(MSVC_ITERATOR_FLAG)
+  CXXFLAGS += $(MSVC_RUNTIME_FLAG) $(MSVC_ITERATOR_FLAG)
+endif
 FFLAGS ?= $(OPT) $(FFLAGS.$(FC_VENDOR))
-ifeq ($(shell uname -s),Darwin)
+ifeq ($(IS_MSVC),1)
+LIBCXX ?=
+else ifeq ($(shell uname -s),Darwin)
     LIBCXX ?= -lc++
 else
     LIBCXX ?= -lstdc++
 endif
+ifeq ($(IS_MSVC),1)
+NVCCFLAGS ?= -ccbin $(CXX) $(if $(filter /O%,$(OPT)),-Xcompiler $(firstword $(filter /O%,$(OPT))))
+else
 NVCCFLAGS ?= -ccbin $(CXX) -Xcompiler '$(OPT)' -Xcompiler -fPIC
+endif
 CUDA_TARGETS_UNKNOWN := $(filter-out sm_%,$(CUDA_TARGETS))
 CUDA_SMS := $(patsubst sm_%,%,$(filter sm_%,$(CUDA_TARGETS)))
 CUDA_SMS := $(shell printf "%s\n" $(CUDA_SMS) | sort -n)
@@ -204,10 +299,21 @@ ifneq ($(strip $(CUDA_TARGETS)),)
   ifneq ($(strip $(CUDA_TARGETS_UNKNOWN)),)
     $(error Unknown CUDA target(s): $(CUDA_TARGETS_UNKNOWN); expected targets such as sm_80)
   endif
-  NVCCFLAGS += $(foreach sm,$(CUDA_SMS),$(call cuda_gencode_sm,$(sm))) \
-    $(call cuda_gencode_compute,$(lastword $(CUDA_SMS)))
-else ifneq ($(strip $(CUDA_ARCH)),)
-  NVCCFLAGS += -arch=$(CUDA_ARCH)
+  ifeq ($(IS_MSVC),1)
+    override NVCCFLAGS += $(foreach sm,$(CUDA_SMS),$(call cuda_gencode_sm,$(sm))) $(call cuda_gencode_compute,$(lastword $(CUDA_SMS)))
+  else
+    NVCCFLAGS += $(foreach sm,$(CUDA_SMS),$(call cuda_gencode_sm,$(sm))) \
+      $(call cuda_gencode_compute,$(lastword $(CUDA_SMS)))
+  endif
+else ifneq ($(CUDA_ARCH),)
+  ifeq ($(IS_MSVC),1)
+    override NVCCFLAGS += -arch=$(CUDA_ARCH)
+  else
+    NVCCFLAGS += -arch=$(CUDA_ARCH)
+  endif
+endif
+ifeq ($(IS_MSVC),1)
+override NVCCFLAGS += -Xcompiler $(MSVC_RUNTIME_FLAG) -Xcompiler $(MSVC_ITERATOR_FLAG) -cudart shared
 endif
 HIPCCFLAGS ?= $(filter-out $(OMP_SIMD_FLAG),$(OPT)) -fPIC -munsafe-fp-atomics
 ifneq ($(HIP_ARCH),)
@@ -232,11 +338,15 @@ ifeq ($(COVERAGE), 1)
   FFLAGS += --coverage -fprofile-abs-path
 endif
 
+ifeq ($(IS_MSVC),1)
+  CEED_LDLIBS =
+else
+  CEED_LDLIBS = -lm
+endif
 CFLAGS += $(if $(ASAN),$(AFLAGS))
 FFLAGS += $(if $(ASAN),$(AFLAGS))
 CEED_LDFLAGS += $(OMP_SIMD_FLAG) $(if $(ASAN),$(AFLAGS))
 CPPFLAGS += -I$(abspath ./include)
-CEED_LDLIBS += -lm
 OBJDIR := build
 for_install := $(filter install,$(MAKECMDGOALS))
 LIBDIR := $(if $(for_install),$(OBJDIR),lib)
@@ -252,7 +362,7 @@ INSTALL_PROGRAM = $(INSTALL)
 INSTALL_DATA = $(INSTALL) -m644
 
 # Get number of processors of the machine
-NPROCS := $(shell getconf _NPROCESSORS_ONLN)
+NPROCS := $(if $(filter 1,$(IS_MSVC)),$(NUMBER_OF_PROCESSORS),$(shell getconf _NPROCESSORS_ONLN))
 # prepare make options to run in parallel
 MFLAGS := -j $(NPROCS) --warn-undefined-variables \
                        --no-print-directory --no-keep-going
@@ -260,11 +370,13 @@ MFLAGS := -j $(NPROCS) --warn-undefined-variables \
 PYTHON ?= python3
 PROVE ?= prove
 PROVE_OPTS ?= -j $(NPROCS)
-SO_EXT := $(if $(DARWIN),dylib,so)
+DARWIN := $(filter Darwin,$(shell uname -s))
+SO_EXT := $(if $(filter 1,$(IS_MSVC)),dll,$(if $(DARWIN),dylib,so))
+STATIC_EXT := $(if $(filter 1,$(IS_MSVC)),lib,a)
 
 ceed.pc := $(LIBDIR)/pkgconfig/ceed.pc
 libceed.so := $(LIBDIR)/libceed.$(SO_EXT)
-libceed.a := $(LIBDIR)/libceed.a
+libceed.a := $(LIBDIR)/libceed.$(STATIC_EXT)
 libceed := $(if $(STATIC),$(libceed.a),$(libceed.so))
 CEED_LIBS = -lceed
 BACKENDS_BUILTIN := /cpu/self/ref/serial /cpu/self/ref/blocked /cpu/self/opt/serial /cpu/self/opt/blocked /cpu/self/gen/serial /cpu/self/gen/blocked
@@ -306,7 +418,7 @@ endif
 # Build the library (default target)
 # ------------------------------------------------------------
 
-lib: $(libceed) $(ceed.pc)
+lib: info $(libceed) $(ceed.pc)
 # run 'lib' target in parallel
 par:;@$(MAKE) $(MFLAGS) V=$(V) lib
 
@@ -318,6 +430,9 @@ $(libceed.so) : CEED_LDFLAGS += $(if $(DARWIN), -install_name @rpath/$(notdir $(
 
 # Interface and gallery
 libceed.c := $(filter-out interface/ceed-cuda.c interface/ceed-hip.c interface/ceed-jit-tools-deprecated.c interface/ceed-jit-source-root-$(if $(for_install),default,install).c, $(wildcard interface/ceed*.c backends/weak/*.c gallery/*.c))
+ifeq ($(IS_MSVC),1)
+  libceed.c := $(filter-out backends/weak/%.c gallery/ceed-gallery-weak.c,$(libceed.c))
+endif
 gallery.c := $(wildcard gallery/*/ceed*.c)
 libceed.c += $(gallery.c)
 libceed.h := $(shell git ls-files 'include/**/*.h')
@@ -503,6 +618,7 @@ info:
 	$(info ROCM_DIR      = $(ROCM_DIR)$(call backend_status,$(HIP_BACKENDS)))
 	$(info SYCL_DIR      = $(SYCL_DIR)$(call backend_status,$(SYCL_BACKENDS)))
 	$(info MAGMA_DIR     = $(MAGMA_DIR)$(call backend_status,$(MAGMA_BACKENDS)))
+	$(if $(filter 1,$(IS_MSVC)),$(info MAGMA_LIB     = $(MAGMA_LIB)))
 	$(info )
 	$(info -----------------------------------------)
 	$(info )
@@ -547,7 +663,8 @@ libceed.c += $(blocked.c)
 libceed.c += $(opt.c)
 libceed.h += $(ref.h) $(blocked.h) $(opt.h)
 
-# CPU Codegen Backends
+# CPU Codegen Backends (POSIX compiler process and dlopen are unavailable in MSVC)
+ifneq ($(IS_MSVC),1)
 LIBCEED_CONTAINS_CXX = 1
 libceed.c        += $(cpu-gen.c)
 libceed.cpp      += $(cpu-gen.cpp)
@@ -556,11 +673,14 @@ CEED_CPU_JIT_CXX ?= $(CXX)
 CEED_CPU_JIT_OPT ?= $(OPT)
 CPPFLAGS         += -DCEED_CPU_JIT_OPT='$(CEED_CPU_JIT_OPT)' -DCEED_CPU_JIT_CXX='$(CEED_CPU_JIT_CXX)'
 
+endif
+
 # Memcheck Backends
 MEMCHK_STATUS   = Disabled
 MEMCHK         := $(shell echo "$(HASH)include <valgrind/memcheck.h>" | $(CC) $(CPPFLAGS) -E - >/dev/null 2>&1 && echo 1)
 MEMCHK_BACKENDS = /cpu/self/memcheck/serial /cpu/self/memcheck/blocked
 ifeq ($(MEMCHK),1)
+  CPPFLAGS += $(if $(filter 1,$(IS_MSVC)),-DCEED_BUILD_MEMCHECK)
   MEMCHK_STATUS = Enabled
   libceed.c += $(ceedmemcheck.c)
   libceed.h += $(ceedmemcheck.h)
@@ -573,10 +693,12 @@ AVX_FLAG    := $(if $(filter clang,$(CC_VENDOR)),+avx,-mavx)
 AVX         := $(filter $(AVX_FLAG),$(shell $(CC) $(CFLAGS:-M%=) -v -E -x c /dev/null 2>&1))
 AVX_BACKENDS = /cpu/self/avx/serial /cpu/self/avx/blocked
 ifneq ($(AVX),)
+ifneq ($(IS_MSVC),1)
   AVX_STATUS = Enabled
   libceed.c += $(avx.c)
   libceed.h += $(avx.h)
   BACKENDS_MAKE += $(AVX_BACKENDS)
+endif
 endif
 
 # ARM SVE Backends
@@ -629,7 +751,7 @@ ifeq ($(SME),1)
 endif
 
 # Collect list of libraries and paths for use in linking and pkgconf
-PKG_LIBS = $(OMP_SIMD_FLAG) -lm
+PKG_LIBS = $(OMP_SIMD_FLAG) $(if $(filter 1,$(IS_MSVC)),,-lm)
 # Stubs that will not be RPATH'd
 PKG_STUBS_LIBS =
 
@@ -641,6 +763,7 @@ endif
 # libXSMM Backends
 XSMM_BACKENDS = /cpu/self/xsmm/serial /cpu/self/xsmm/blocked
 ifneq ($(wildcard $(XSMM_DIR)/lib/libxsmm.*),)
+  CPPFLAGS += $(if $(filter 1,$(IS_MSVC)),-DCEED_BUILD_XSMM)
   # Prefer the pkg-config file, which has the installed include directory (include/libxsmm
   # for LIBXSMM 2.x) and the libraries LIBXSMM needs
   ifneq ($(wildcard $(XSMM_DIR)/lib/pkgconfig/libxsmm.pc),)
@@ -664,15 +787,20 @@ endif
 
 # CUDA Backends
 ifneq ($(CUDA_DIR),)
-  CUDA_LIB_DIR := $(wildcard $(foreach d,lib lib64 lib/x86_64-linux-gnu,$(CUDA_DIR)/$d/libcudart.${SO_EXT}))
+  ifeq ($(IS_MSVC),1)
+    CUDA_LIB_DIR := $(if $(CUDA_LIB_DIR_OVERRIDE),$(CUDA_LIB_DIR_OVERRIDE),$(wildcard $(CUDA_DIR)/lib/x64/cudart.lib))
+  else
+    CUDA_LIB_DIR := $(wildcard $(foreach d,lib lib64 lib/x86_64-linux-gnu,$(CUDA_DIR)/$d/libcudart.${SO_EXT}))
+  endif
   CUDA_LIB_DIR := $(patsubst %/,%,$(dir $(firstword $(CUDA_LIB_DIR))))
 endif
 CUDA_LIB_DIR_STUBS := $(CUDA_LIB_DIR)/stubs
 CUDA_BACKENDS = /gpu/cuda/ref /gpu/cuda/shared /gpu/cuda/gen
 ifneq ($(CUDA_LIB_DIR),)
-  $(cuda-all.c:%.c=$(OBJDIR)/%.o) $(cuda-all.c:%=%.tidy) $(cuda-all.c:%=%.tidy-fix) $(cuda-all.h:%=%.tidy-fix) : CPPFLAGS += -I$(CUDA_DIR)/include -DCEED_CUDA_DIR=\"$(CUDA_DIR)\"
-  $(cuda-all.cpp:%.cpp=$(OBJDIR)/%.o) $(cuda-all.cpp:%=%.tidy) $(cuda-all.cpp:%=%.tidy-fix) $(cuda-all.hpp:%=%.tidy-fix) : CPPFLAGS += -I$(CUDA_DIR)/include -DCEED_CUDA_DIR=\"$(CUDA_DIR)\"
-  $(cuda-all.cu:%.cu=$(OBJDIR)/%.o) : CPPFLAGS += -I$(CUDA_DIR)/include -DCEED_CUDA_DIR=\"$(CUDA_DIR)\"
+  CPPFLAGS += $(if $(filter 1,$(IS_MSVC)),-DCEED_BUILD_CUDA)
+  $(cuda-all.c:%.c=$(OBJDIR)/%.o) $(cuda-all.c:%=%.tidy) $(cuda-all.c:%=%.tidy-fix) $(cuda-all.h:%=%.tidy-fix) : CPPFLAGS += -I"$(CUDA_DIR)/include" -DCEED_CUDA_DIR='"$(CUDA_DIR)"'
+  $(cuda-all.cpp:%.cpp=$(OBJDIR)/%.o) $(cuda-all.cpp:%=%.tidy) $(cuda-all.cpp:%=%.tidy-fix) $(cuda-all.hpp:%=%.tidy-fix) : CPPFLAGS += -I"$(CUDA_DIR)/include" -DCEED_CUDA_DIR='"$(CUDA_DIR)"'
+  $(cuda-all.cu:%.cu=$(OBJDIR)/%.o) : CPPFLAGS += -I"$(CUDA_DIR)/include" -DCEED_CUDA_DIR='"$(CUDA_DIR)"'
   PKG_LIBS += -L$(abspath $(CUDA_LIB_DIR)) -lcudart -lnvrtc -lcuda -lcublas
   PKG_STUBS_LIBS += -L$(CUDA_LIB_DIR_STUBS)
   LIBCEED_CONTAINS_CXX = 1
@@ -683,6 +811,16 @@ ifneq ($(CUDA_LIB_DIR),)
   libceed.hpp   += $(cuda-all.hpp)
   libceed.cu    += $(cuda-all.cu)
   BACKENDS_MAKE += $(CUDA_BACKENDS)
+endif
+
+# Detect chipStar (SPIR-V HIP) vs AMD ROCm
+HIP_LIB_NAME = amdhip64
+ifneq ($(ROCM_DIR),)
+  ifneq ($(wildcard $(ROCM_DIR)/bin/hipconfig),)
+    ifneq (,$(findstring __HIP_PLATFORM_SPIRV__,$(shell $(ROCM_DIR)/bin/hipconfig 2>/dev/null)))
+      HIP_LIB_NAME = CHIP
+    endif
+  endif
 endif
 
 # HIP Backends
@@ -732,14 +870,33 @@ ifneq ($(SYCL_LIB_DIR),)
 endif
 
 # MAGMA Backends
-ifneq ($(wildcard $(MAGMA_DIR)/lib/libmagma.*),)
-  MAGMA_ARCH=$(shell nm -g $(MAGMA_DIR)/lib/libmagma.* | grep -c "hipblas")
+ifeq ($(IS_MSVC),1)
+  # CMake/MSVC installations use magma.lib; also accept libmagma.lib.
+  MAGMA_LIB := $(shell if test -f "$(MAGMA_DIR)/lib/magma.lib"; then \
+    printf '%s' "$(MAGMA_DIR)/lib/magma.lib"; \
+    elif test -f "$(MAGMA_DIR)/lib/libmagma.lib"; then \
+    printf '%s' "$(MAGMA_DIR)/lib/libmagma.lib"; fi)
+else
+  MAGMA_LIB := $(wildcard $(MAGMA_DIR)/lib/libmagma.*)
+endif
+ifneq ($(MAGMA_LIB),)
+  CPPFLAGS += $(if $(filter 1,$(IS_MSVC)),-DCEED_BUILD_MAGMA)
+  ifeq ($(IS_MSVC),1)
+    magma_dumpbin := "$(subst \ , ,$(subst ",,$(subst link.exe,dumpbin.exe,$(LINK))))"
+    MAGMA_ARCH := $(shell if symbols=$$(MSYS2_ARG_CONV_EXCL='*' $(magma_dumpbin) /symbols "$(MAGMA_LIB)"); then \
+      printf '%s\n' "$$symbols" | grep -c "hipblas"; else printf 'error'; fi)
+    ifeq ($(MAGMA_ARCH),error)
+      $(error Cannot inspect MAGMA library '$(MAGMA_LIB)' with MSVC dumpbin)
+    endif
+  else
+    MAGMA_ARCH=$(shell nm -g $(MAGMA_DIR)/lib/libmagma.* | grep -c "hipblas")
+  endif
   ifeq ($(MAGMA_ARCH), 0)  # CUDA MAGMA
     ifneq ($(CUDA_LIB_DIR),)
       cuda_link_static = -L$(CUDA_LIB_DIR) -lcublas -lcusparse -lcudart
       cuda_link_shared = -Wl,-rpath,$(CUDA_LIB_DIR) -L$(CUDA_LIB_DIR) -lcublas -lcusparse -lcudart
       cuda_link = $(if $(wildcard $(CUDA_LIB_DIR)/libcublas.${SO_EXT}),$(cuda_link_shared),$(cuda_link_static))
-      omp_link = -fopenmp
+      omp_link = $(if $(filter 1,$(IS_MSVC)),-openmp:llvm,-fopenmp)
       magma_link_static = -L$(MAGMA_DIR)/lib -lmagma $(cuda_link) $(omp_link)
       magma_link_shared = -L$(MAGMA_DIR)/lib $(cuda_link) $(omp_link) -Wl,-rpath,$(abspath $(MAGMA_DIR)/lib) -lmagma
       magma_link := $(if $(wildcard $(MAGMA_DIR)/lib/libmagma.${SO_EXT}),$(magma_link_shared),$(magma_link_static))
@@ -748,13 +905,13 @@ ifneq ($(wildcard $(MAGMA_DIR)/lib/libmagma.*),)
       libceed.h   += $(magma.h)
       libceed.cpp += $(magma.cpp)
       libceed.hpp += $(magma.hpp)
-      $(magma.c:%.c=$(OBJDIR)/%.o) $(magma.c:%=%.tidy) $(magma.c:%=%.tidy-fix) $(magma.h:%=%.tidy-fix): CPPFLAGS += -DADD_ -I$(MAGMA_DIR)/include -I$(CUDA_DIR)/include
-      $(magma.cpp:%.cpp=$(OBJDIR)/%.o) $(magma.cpp:%=%.tidy) $(magma.cpp:%=%.tidy-fix) $(magma.hpp:%=%.tidy-fix): CPPFLAGS += -DADD_ -I$(MAGMA_DIR)/include -I$(CUDA_DIR)/include
+      $(magma.c:%.c=$(OBJDIR)/%.o) $(magma.c:%=%.tidy) $(magma.c:%=%.tidy-fix) $(magma.h:%=%.tidy-fix): CPPFLAGS += -DADD_ -I"$(MAGMA_DIR)/include" -I"$(CUDA_DIR)/include"
+      $(magma.cpp:%.cpp=$(OBJDIR)/%.o) $(magma.cpp:%=%.tidy) $(magma.cpp:%=%.tidy-fix) $(magma.hpp:%=%.tidy-fix): CPPFLAGS += -DADD_ -I"$(MAGMA_DIR)/include" -I"$(CUDA_DIR)/include"
       MAGMA_BACKENDS = /gpu/cuda/magma /gpu/cuda/magma/det
     endif
   else  # HIP MAGMA
     ifneq ($(HIP_LIB_DIR),)
-      omp_link = -fopenmp
+      omp_link = $(if $(filter 1,$(IS_MSVC)),-openmp:llvm,-fopenmp)
       hip_link_static = -L$(HIP_LIB_DIR) -lhipblas -lhipsparse -lamdhip64
       hip_link_shared = -Wl,-rpath,$(HIP_LIB_DIR) -L$(HIP_LIB_DIR) -lhipblas -lhipsparse -lamdhip64
       hip_link = $(if $(wildcard $(HIP_LIB_DIR)/libhipblas.${SO_EXT}),$(hip_link_shared),$(hip_link_static))
@@ -787,7 +944,7 @@ ifeq ($(LIBCEED_CONTAINS_CXX),1)
   ifneq ($(SYCL_LIB_DIR),)
     $(libceed) : LINK = $(SYCLCXX)
     $(libceed) : CEED_LDFLAGS += $(filter -fsycl -fno-sycl-id-queries-fit-in-int,$(SYCLFLAGS))
-  else
+  else ifneq ($(IS_MSVC),1)
     $(libceed) : LINK = $(CXX)
   endif
 endif
@@ -819,19 +976,35 @@ libceed.o = $(libceed.c:%.c=$(OBJDIR)/%.o) $(libceed.cpp:%.cpp=$(OBJDIR)/%.o) $(
 $(filter %fortran.o,$(libceed.o)) : CPPFLAGS += $(if $(filter 1,$(UNDERSCORE)),-DUNDERSCORE)
 $(libceed.o): | info-backends
 $(libceed.so) : $(call weak_last,$(libceed.o)) | $$(@D)/.DIR
+ifeq ($(IS_MSVC),1)
+	$(call quiet,LINK) /NOLOGO /DLL /OUT:$@ $^ $(LDFLAGS) $(CEED_LDFLAGS) $(CEED_LDLIBS)
+else
 	$(call quiet,LINK) $(LDFLAGS) $(CEED_LDFLAGS) -shared -o $@ $^ $(CEED_LDLIBS) $(LDLIBS)
+endif
 
 $(libceed.a) : $(call weak_last,$(libceed.o)) | $$(@D)/.DIR
+ifeq ($(IS_MSVC),1)
+	$(call quiet,AR) /NOLOGO /OUT:$@ $^
+else
 	$(call quiet,AR) $(ARFLAGS) $@ $^
+endif
 
 $(OBJDIR)/%.o : $(CURDIR)/%.c | $$(@D)/.DIR
+ifeq ($(IS_MSVC),1)
+	$(call quiet,CC) $(CPPFLAGS) $(CFLAGS) $(CONFIGFLAGS) /c /Fo$@ $(call native_path,$(abspath $<))
+else
 	$(call quiet,CC) $(CPPFLAGS) $(CFLAGS) $(CONFIGFLAGS) -c -o $@ $(abspath $<)
+endif
 
 $(OBJDIR)/%.o : $(CURDIR)/%.cpp | $$(@D)/.DIR
+ifeq ($(IS_MSVC),1)
+	$(call quiet,CXX) $(CPPFLAGS) $(CXXFLAGS) /c /Fo$@ $(call native_path,$(abspath $<))
+else
 	$(call quiet,CXX) $(CPPFLAGS) $(CXXFLAGS) -c -o $@ $(abspath $<)
+endif
 
 $(OBJDIR)/%.o : $(CURDIR)/%.cu | $$(@D)/.DIR
-	$(call quiet,NVCC) $(filter-out -Wno-unused-function, $(CPPFLAGS)) $(NVCCFLAGS) -c -o $@ $(abspath $<)
+	MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' $(NVCC) $(filter-out -Wno-unused-function, $(CPPFLAGS)) $(NVCCFLAGS) -c -o $@ "$(shell cygpath -w '$<')"
 
 $(OBJDIR)/%.o : $(CURDIR)/%.hip.cpp | $$(@D)/.DIR
 	$(call quiet,HIPCC) $(CPPFLAGS) $(HIPCCFLAGS) -c -o $@ $(abspath $<)
@@ -1014,18 +1187,20 @@ $(OBJDIR)/ceed.pc : pkgconfig-prefix = $(prefix)
 .INTERMEDIATE : $(OBJDIR)/ceed.pc
 %/ceed.pc : ceed.pc.template | $$(@D)/.DIR
 	@$(SED) \
-	    -e "s:%prefix%:$(pkgconfig-prefix):" \
-	    -e "s:%opt%:$(OPT):" \
-	    -e "s:%libs_private%:$(pkgconfig-libs-private.clean):" $< > $@
+	    -e "s|%prefix%|$(pkgconfig-prefix)|" \
+	    -e "s|%opt%|$(OPT)|" \
+	    -e "s|%libs_private%|$(pkgconfig-libs-private)|" $< > $@
 
 GIT_DESCRIBE = $(shell git -c safe.directory=$PWD describe --always --dirty 2>/dev/null || printf "unknown\n")
 
 $(OBJDIR)/interface/ceed-config.o: Makefile
+ifneq ($(IS_MSVC),1)
 $(OBJDIR)/interface/ceed-config.o: CONFIGFLAGS += -DCEED_GIT_VERSION="\"$(GIT_DESCRIBE)\""
 $(OBJDIR)/interface/ceed-config.o: CONFIGFLAGS += -DCEED_BUILD_CONFIGURATION="\"// Build Configuration:$(foreach v,$(CONFIG_VARS),\n$(v) = $($(v)))\""
+endif
 
-$(OBJDIR)/interface/ceed-jit-source-root-default.o : CPPFLAGS += -DCEED_JIT_SOURCE_ROOT_DEFAULT="\"$(abspath ./include)/\""
-$(OBJDIR)/interface/ceed-jit-source-root-install.o : CPPFLAGS += -DCEED_JIT_SOURCE_ROOT_DEFAULT="\"$(abspath $(includedir))/\""
+$(OBJDIR)/interface/ceed-jit-source-root-default.o : CPPFLAGS += -DCEED_JIT_SOURCE_ROOT_DEFAULT="\"$(call native_path,$(abspath ./include))/\""
+$(OBJDIR)/interface/ceed-jit-source-root-install.o : CPPFLAGS += -DCEED_JIT_SOURCE_ROOT_DEFAULT="\"$(call native_path,$(abspath $(includedir)))/\""
 
 
 # ------------------------------------------------------------

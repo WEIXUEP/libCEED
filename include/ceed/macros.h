@@ -15,7 +15,11 @@
 /// @ingroup Ceed
 #ifndef CeedPragmaOMP
 #ifdef _OPENMP
+#if defined(_MSC_VER)
+#define CeedPragmaOMPHelper(x) __pragma(x)
+#else
 #define CeedPragmaOMPHelper(x) _Pragma(#x)
+#endif
 #define CeedPragmaOMP(x) CeedPragmaOMPHelper(omp x)
 #else
 #define CeedPragmaOMP(x)

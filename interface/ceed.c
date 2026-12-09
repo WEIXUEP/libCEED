@@ -10,7 +10,9 @@
 #include <ceed.h>
 #include <ceed/backend.h>
 #include <assert.h>
+#ifndef _WIN32
 #include <dirent.h>
+#endif
 #include <errno.h>
 #include <limits.h>
 #include <stdarg.h>
@@ -19,8 +21,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(_WIN32)
+#include <direct.h>
+#include <windows.h>
+#include <malloc.h>
+#else
 #include <wordexp.h>
 #include <sys/stat.h>
+#endif
 
 /// @cond DOXYGEN_SKIP
 static CeedRequest ceed_request_immediate;
@@ -321,8 +329,13 @@ void CeedDebugImpl256(const unsigned char color, const char *format, ...) {
   @sa CeedFree()
 **/
 int CeedMallocArray(size_t n, size_t unit, void *p) {
+#if defined(_MSC_VER)
+  *(void **)p = _aligned_malloc(n * unit, CEED_ALIGN);
+  CeedCheck(!n || !unit || *(void **)p, NULL, CEED_ERROR_MAJOR, "_aligned_malloc failed to allocate %zu members of size %zu\n", n, unit);
+#else
   int ierr = posix_memalign((void **)p, CEED_ALIGN, n * unit);
   CeedCheck(ierr == 0, NULL, CEED_ERROR_MAJOR, "posix_memalign failed to allocate %zd members of size %zd\n", n, unit);
+#endif
   return CEED_ERROR_SUCCESS;
 }
 
@@ -342,7 +355,12 @@ int CeedMallocArray(size_t n, size_t unit, void *p) {
   @sa CeedFree()
 **/
 int CeedCallocArray(size_t n, size_t unit, void *p) {
+#if defined(_MSC_VER)
+  *(void **)p = _aligned_malloc(n * unit, CEED_ALIGN);
+  if (*(void **)p) memset(*(void **)p, 0, n * unit);
+#else
   *(void **)p = calloc(n, unit);
+#endif
   CeedCheck(!n || !unit || *(void **)p, NULL, CEED_ERROR_MAJOR, "calloc failed to allocate %zd members of size %zd\n", n, unit);
   return CEED_ERROR_SUCCESS;
 }
@@ -363,7 +381,11 @@ int CeedCallocArray(size_t n, size_t unit, void *p) {
   @sa CeedFree()
 **/
 int CeedReallocArray(size_t n, size_t unit, void *p) {
+#if defined(_MSC_VER)
+  *(void **)p = _aligned_realloc(*(void **)p, n * unit, CEED_ALIGN);
+#else
   *(void **)p = realloc(*(void **)p, n * unit);
+#endif
   CeedCheck(!n || !unit || *(void **)p, NULL, CEED_ERROR_MAJOR, "realloc failed to allocate %zd members of size %zd\n", n, unit);
   return CEED_ERROR_SUCCESS;
 }
@@ -400,7 +422,11 @@ int CeedStringAllocCopy(const char *source, char **copy) {
   @ref Backend
 **/
 int CeedFree(void *p) {
+#if defined(_MSC_VER)
+  _aligned_free(*(void **)p);
+#else
   free(*(void **)p);
+#endif
   *(void **)p = NULL;
   return CEED_ERROR_SUCCESS;
 }
@@ -1140,10 +1166,14 @@ int CeedRestoreJitDefines(Ceed ceed, const char ***jit_defines) {
 static int CeedMkdirParents(Ceed ceed, char *path) {
   for (char *pointer = path + 1; *pointer; pointer++) {
     // Replace '/' with '\0', mkdir, reset and continue
-    if (*pointer == '/') {
+    if (*pointer == '/' && pointer[-1] != ':') {
       *pointer = '\0';
 
+#ifdef _WIN32
+      int err = _mkdir(path);
+#else
       int err = mkdir(path, 0777);
+#endif
 
       CeedCheck(err == 0 || errno == EEXIST, ceed, CEED_ERROR_MAJOR, "Failed to create cache directory");
       errno    = 0;
@@ -1151,7 +1181,11 @@ static int CeedMkdirParents(Ceed ceed, char *path) {
     }
   }
   // Full path
+#ifdef _WIN32
+  int err = _mkdir(path);
+#else
   int err = mkdir(path, 0777);
+#endif
 
   CeedCheck(err == 0 || errno == EEXIST, ceed, CEED_ERROR_MAJOR, "Failed to create cache directory");
   errno = 0;
@@ -1171,12 +1205,24 @@ static int CeedMkdirParents(Ceed ceed, char *path) {
 int CeedGetCacheDir(Ceed ceed, const char **cache_dir) {
   const char *ceed_cache_base_dir;
   const char  suffix[] = "libCEED";
+#ifndef _WIN32
   wordexp_t   word_expansion;
+#endif
   char       *final_cache_dir;
 
   CeedCall(CeedGetCacheBaseDir(ceed, &ceed_cache_base_dir));
   CeedCheck(ceed_cache_base_dir != NULL, ceed, CEED_ERROR_INCOMPATIBLE, "Cache base directory must not be NULL");
 
+#ifdef _WIN32
+  DWORD expanded_length = ExpandEnvironmentStringsA(ceed_cache_base_dir, NULL, 0);
+  CeedCheck(expanded_length, ceed, CEED_ERROR_MAJOR, "Cannot expand cache base directory");
+  CeedCall(CeedCalloc(expanded_length + sizeof(suffix) + 1, &final_cache_dir));
+  ExpandEnvironmentStringsA(ceed_cache_base_dir, final_cache_dir, expanded_length);
+  for (char *p = final_cache_dir; *p; p++) if (*p == '\\') *p = '/';
+  strcat(final_cache_dir, "/");
+  strcat(final_cache_dir, suffix);
+  CeedCall(CeedMkdirParents(ceed, final_cache_dir));
+#else
   {
     char        *wrapped_str;
     const size_t base_length          = strlen(ceed_cache_base_dir);
@@ -1211,6 +1257,7 @@ int CeedGetCacheDir(Ceed ceed, const char **cache_dir) {
     }
   }
   wordfree(&word_expansion);
+#endif
   *cache_dir = final_cache_dir;
   return CEED_ERROR_SUCCESS;
 }
@@ -1435,7 +1482,7 @@ int CeedInit(const char *resource, Ceed *ceed) {
       const char *prefix        = backends[i].prefix;
       size_t      prefix_length = strlen(backends[i].prefix);
       size_t      min_len       = (prefix_length < stem_length) ? prefix_length : stem_length;
-      size_t      column[min_len + 1];
+      size_t      column[CEED_MAX_RESOURCE_LEN + 1];
 
       for (size_t j = 0; j <= min_len; j++) column[j] = j;
       for (size_t j = 1; j <= min_len; j++) {
