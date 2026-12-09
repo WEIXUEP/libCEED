@@ -14,6 +14,10 @@
 #include <stdio.h>
 #include <string.h>
 
+#ifdef CEED_EMBEDDED_JIT
+#include "ceed-jit-source-embedded.h"
+#endif
+
 /**
   @brief Normalize a filepath
 
@@ -76,6 +80,9 @@ static int CeedNormalizePath(Ceed ceed, const char *source_file_path, char **nor
   @ref Backend
 **/
 static int CeedLoadSourceToInitializedBuffer(Ceed ceed, const char *source_file_path, CeedInt *num_file_paths, char ***file_paths, char **buffer) {
+#if defined(CEED_DISABLE_JIT_SOURCE) && CEED_DISABLE_JIT_SOURCE
+  return CeedError(ceed, CEED_ERROR_UNSUPPORTED, "JIT source loading is disabled in this CPU-only protected build");
+#else
   FILE *source_file;
   long  file_size, file_offset = 0;
   char *temp_buffer;
@@ -247,6 +254,7 @@ static int CeedLoadSourceToInitializedBuffer(Ceed ceed, const char *source_file_
   CeedDebug256(ceed, CEED_DEBUG_COLOR_SUCCESS, "Final buffer:\n");
   CeedDebug(ceed, "%s\n", *buffer);
   return CEED_ERROR_SUCCESS;
+#endif
 }
 
 /**

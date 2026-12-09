@@ -12,6 +12,9 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
+#ifdef CEED_EMBEDDED_JIT
+#include "ceed-jit-source-embedded.h"
+#endif
 
 /**
   @brief Check if valid file exists at path given
@@ -25,14 +28,16 @@
   @ref Backend
 **/
 int CeedCheckFilePath(Ceed ceed, const char *source_file_path, bool *is_valid) {
+#if defined(CEED_DISABLE_JIT_SOURCE) && CEED_DISABLE_JIT_SOURCE
+  *is_valid = false;
+  return CEED_ERROR_SUCCESS;
+#else
   // Sometimes we have path/to/file.h:function_name
   // Create temporary file path without name, if needed
   char *source_file_path_only;
-  const char *last_colon = strrchr(source_file_path, ':');
+  char *last_colon = strrchr(source_file_path, ':');
 
-  // A drive-letter colon is part of an absolute Windows path.
   if (last_colon == source_file_path + 1) last_colon = NULL;
-
   if (last_colon) {
     size_t source_file_path_length = (last_colon - source_file_path + 1);
 
@@ -42,6 +47,15 @@ int CeedCheckFilePath(Ceed ceed, const char *source_file_path, bool *is_valid) {
     source_file_path_only = (char *)source_file_path;
   }
 
+#ifdef CEED_EMBEDDED_JIT
+  bool embedded;
+  CeedCall(CeedEmbeddedJitFind(ceed, source_file_path_only, NULL, &embedded));
+  if (embedded) {
+    *is_valid = true;
+    if (last_colon) CeedCall(CeedFree(&source_file_path_only));
+    return CEED_ERROR_SUCCESS;
+  }
+#endif
   // Debug
   CeedDebug256(ceed, CEED_DEBUG_COLOR_SUCCESS, "Checking for source file: ");
   CeedDebug(ceed, "%s\n", source_file_path_only);
@@ -61,6 +75,7 @@ int CeedCheckFilePath(Ceed ceed, const char *source_file_path, bool *is_valid) {
   // Free temp file path, if used
   if (last_colon) CeedCall(CeedFree(&source_file_path_only));
   return CEED_ERROR_SUCCESS;
+#endif
 }
 
 /**
@@ -118,6 +133,11 @@ int CeedGetJitRelativePath(const char *absolute_file_path, const char **relative
   @ref Backend
 **/
 int CeedGetJitAbsolutePath(Ceed ceed, const char *relative_file_path, const char **absolute_file_path) {
+#ifdef CEED_EMBEDDED_JIT
+  bool embedded;
+  CeedCall(CeedEmbeddedJitFind(ceed, relative_file_path, NULL, &embedded));
+  if (embedded) return CeedStringAllocCopy(relative_file_path, (char **)absolute_file_path);
+#endif
   const char **jit_source_dirs;
   CeedInt      num_source_dirs;
 

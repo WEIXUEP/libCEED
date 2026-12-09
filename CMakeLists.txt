@@ -189,11 +189,53 @@ if(CEED_WITH_OPENMP)
 endif()
 list(APPEND _ceed_backends ${_ceed_gpu_backends})
 
-# Protection is added by the next migration module.
+# Determine effective Release protection after backend selection.
 set(CODE_PROTECTION_ACTIVE OFF)
 set(PROTECT_CPU_JIT OFF)
 set(PROTECT_CPU_ARCHIVE OFF)
 set(PROTECT_GPU_JIT OFF)
+if(CEED_CODE_PROTECTION AND NOT _ceed_build_type STREQUAL "debug")
+  set(CODE_PROTECTION_ACTIVE ON)
+  list(APPEND _ceed_definitions CEED_CODE_PROTECTION=1)
+  if(NOT _ceed_gpu_backends)
+    set(PROTECT_CPU_JIT ON)
+    set(PROTECT_CPU_ARCHIVE ON)
+    list(APPEND _ceed_definitions CEED_DISABLE_JIT_SOURCE=1)
+  else()
+    set(PROTECT_GPU_JIT ON)
+    list(APPEND _ceed_definitions CEED_EMBEDDED_JIT=1)
+  endif()
+endif()
+
+if(PROTECT_GPU_JIT)
+  file(GLOB_RECURSE _ceed_embedded_headers CONFIGURE_DEPENDS
+    "${PROJECT_SOURCE_DIR}/include/ceed/jit-source/cuda/*.h"
+    "${PROJECT_SOURCE_DIR}/include/ceed/jit-source/gallery/*.h")
+  if(CEED_WITH_MAGMA)
+    file(GLOB_RECURSE _ceed_magma_headers CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/include/ceed/jit-source/magma/*.h")
+    list(APPEND _ceed_embedded_headers ${_ceed_magma_headers})
+  endif()
+  list(APPEND _ceed_embedded_headers "${PROJECT_SOURCE_DIR}/include/ceed/types.h"
+    "${PROJECT_SOURCE_DIR}/include/ceed/ceed-f32.h" "${PROJECT_SOURCE_DIR}/include/ceed/ceed-f64.h")
+  list(SORT _ceed_embedded_headers)
+  string(REPLACE ";" "\n" _ceed_embedded_manifest "${_ceed_embedded_headers}")
+  file(GENERATE OUTPUT "${PROJECT_BINARY_DIR}/generated/jit-files" CONTENT "${_ceed_embedded_manifest}\n")
+  add_executable(ceed-jit-pack EXCLUDE_FROM_ALL scripts/embed-jit-source.cpp)
+  target_compile_features(ceed-jit-pack PRIVATE cxx_std_17)
+  target_compile_options(ceed-jit-pack PRIVATE /EHsc)
+  target_link_libraries(ceed-jit-pack PRIVATE bcrypt)
+  add_custom_command(OUTPUT "${PROJECT_BINARY_DIR}/generated/ceed-jit-resources.h"
+    COMMAND ceed-jit-pack "${PROJECT_SOURCE_DIR}/include" "${PROJECT_BINARY_DIR}/generated/jit-files"
+      "${PROJECT_BINARY_DIR}/generated/ceed-jit-resources.h"
+    DEPENDS ceed-jit-pack ${_ceed_embedded_headers} "${PROJECT_BINARY_DIR}/generated/jit-files" VERBATIM)
+  list(APPEND _ceed_sources interface/ceed-jit-source-embedded.cpp "${PROJECT_BINARY_DIR}/generated/ceed-jit-resources.h")
+  list(APPEND _ceed_dependency_includes "${PROJECT_BINARY_DIR}/generated")
+  find_library(CEED_BCRYPT_LIBRARY NAMES bcrypt REQUIRED)
+  list(APPEND _ceed_libraries "${CEED_BCRYPT_LIBRARY}")
+  get_filename_component(_bcrypt_dir "${CEED_BCRYPT_LIBRARY}" DIRECTORY)
+  get_filename_component(_bcrypt_name "${CEED_BCRYPT_LIBRARY}" NAME_WE)
+  string(APPEND _ceed_pc_private " -L\"${_bcrypt_dir}\" -l${_bcrypt_name}")
+endif()
 
 # Build the library.
 message(STATUS "======================= Configuring libCEED =========================")
@@ -291,7 +333,7 @@ install(FILES
 # Configure the focused CTest suite.
 if(BUILD_TESTING)
   # Focused, MSVC-compatible tests; the full Makefile suite includes C VLAs.
-  foreach(_test t000-ceed t001-ceed t010-config t011-ceed)
+  foreach(_test t000-ceed t001-ceed t010-config t011-ceed t011-code-protection)
     add_executable(${_test} "tests/${_test}.c")
     target_link_libraries(${_test} PRIVATE ceed)
     set_property(TARGET ${_test} PROPERTY C_STANDARD 11)

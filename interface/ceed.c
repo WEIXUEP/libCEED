@@ -969,7 +969,7 @@ int CeedGetWorkVector(Ceed ceed, CeedSize len, CeedVector *vec) {
   }
   // Long enough vector was not found
   // Note: assert fixing bad clang-tidy assumption that num_vecs > max_vecs is ever possible
-  assert(ceed->work_vectors->num_vecs <= ceed->work_vectors->max_vecs);
+  CeedAssert(ceed->work_vectors->num_vecs <= ceed->work_vectors->max_vecs);
   if (i == ceed->work_vectors->num_vecs) {
     if (ceed->work_vectors->max_vecs == 0) {
       ceed->work_vectors->max_vecs = 1;
@@ -1644,7 +1644,11 @@ int CeedInit(const char *resource, Ceed *ceed) {
 
   // Set default JiT source root
   // Note: there will always be the default root for every Ceed but all additional paths are added to the top-most parent
-  CeedCall(CeedAddJitSourceRoot(*ceed, (char *)CeedJitSourceRootDefault));
+  if (CeedJitSourceRootDefault[0]) CeedCall(CeedAddJitSourceRoot(*ceed, (char *)CeedJitSourceRootDefault));
+
+#ifdef CEED_JIT_SOURCE_ROOT_BUILD
+  CeedCall(CeedAddJitSourceRoot(*ceed, CEED_JIT_SOURCE_ROOT_BUILD));
+#endif
 
   // By default, make CUDA compile without Clang, use nvrtc instead
   // Note that this is overridden if a Rust file is included (Rust requires Clang)

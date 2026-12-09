@@ -46,6 +46,9 @@
 #endif
 
 #include "ceed-cuda-common.h"
+#ifdef CEED_EMBEDDED_JIT
+#include "../../interface/ceed-jit-source-embedded.h"
+#endif
 
 const char *CeedCudaDir = CEED_CUDA_DIR;
 
@@ -149,6 +152,9 @@ static int CeedCompileCore_Cuda(Ceed ceed, const char *source, const char *name,
   cudaFree(0);
 
   CeedCallBackend(CeedGetCudaUseClang(ceed, &using_clang));
+#ifdef CEED_EMBEDDED_JIT
+  CeedCheck(!using_clang, ceed, CEED_ERROR_UNSUPPORTED, "Protected CUDA JIT requires NVRTC");
+#endif
   CeedDebug256(ceed, CEED_DEBUG_COLOR_SUCCESS,
                using_clang ? "Compiling CUDA with Clang backend (with Rust QFunction support)"
                            : "Compiling CUDA with NVRTC backend (without Rust QFunction support)."
@@ -174,12 +180,15 @@ static int CeedCompileCore_Cuda(Ceed ceed, const char *source, const char *name,
   code << source;
 
   // Compile kernel
+#ifndef CEED_EMBEDDED_JIT
   CeedDebug256(ceed, CEED_DEBUG_COLOR_SUCCESS, "---------- ATTEMPTING TO COMPILE JIT SOURCE ----------\n");
   CeedDebug(ceed, "Name:\n  %s\n", name);
   CeedDebug(ceed, "Source:\n%s\n", code.str().c_str());
   CeedDebug256(ceed, CEED_DEBUG_COLOR_SUCCESS, "---------- END OF JIT SOURCE ----------\n");
 
-  // Write to disk in debug mode
+#endif
+  // Protected sources must never be written to disk.
+#ifndef CEED_CODE_PROTECTION
   if (CeedDebugFlag(ceed)) {
     // LCOV_EXCL_START
     // Create filename with path and 'function_' prefix with uuid
@@ -207,13 +216,23 @@ static int CeedCompileCore_Cuda(Ceed ceed, const char *source, const char *name,
     // LCOV_EXCL_STOP
   }
 
+
+#endif
   if (!using_clang) {
     const char **opts;
-    int          num_opts;
-
-    // Get compile options
+    int num_opts;
     CeedCallBackend(CeedJitGetOpts_Cuda(ceed, &opts, &num_opts));
+#ifdef CEED_EMBEDDED_JIT
+    void *embedded_handle = nullptr;
+    int num_headers;
+    const char **headers, **header_names;
+    CeedCallBackend(CeedEmbeddedJitOpen(ceed, &num_headers, &header_names, &headers, &embedded_handle));
+    const auto create_result = nvrtcCreateProgram(&prog, code.str().c_str(), name, num_headers, headers, header_names);
+    CeedEmbeddedJitClose(ceed, &embedded_handle);
+    CeedCallNvrtc(ceed, create_result);
+#else
     CeedCallNvrtc(ceed, nvrtcCreateProgram(&prog, code.str().c_str(), NULL, 0, NULL, NULL));
+#endif
 
     if (CeedDebugFlag(ceed)) {
       // LCOV_EXCL_START
@@ -263,7 +282,6 @@ static int CeedCompileCore_Cuda(Ceed ceed, const char *source, const char *name,
     CeedCallCuda(ceed, cuModuleLoadData(module, ptx));
     CeedCallBackend(CeedFree(&ptx));
     return CEED_ERROR_SUCCESS;
-#endif
   } else {
 #ifdef _WIN32
     return CeedError(ceed, CEED_ERROR_UNSUPPORTED, "Clang/Rust CUDA JIT requires a POSIX host; use NVRTC on Windows");
@@ -512,6 +530,7 @@ static int CeedCompileCore_Cuda(Ceed ceed, const char *source, const char *name,
       }
       // LCOV_EXCL_STOP
     }
+#endif
   }
   return CEED_ERROR_SUCCESS;
 }
