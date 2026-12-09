@@ -191,6 +191,9 @@ static int CeedCompileCore_Cuda(Ceed ceed, const char *source, const char *name,
   nvrtcProgram       prog;
   std::ostringstream code;
 
+  const bool profile = CeedDebugFlag(ceed) && CeedCudaCacheEnabled();
+  const auto jit_begin = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
+
   // Make sure a Context exists for nvrtc
   cudaFree(0);
 
@@ -223,8 +226,6 @@ static int CeedCompileCore_Cuda(Ceed ceed, const char *source, const char *name,
   code << source;
 
   const std::string code_str = code.str();
-  const bool profile = CeedDebugFlag(ceed) && CeedCudaCacheEnabled();
-  const auto jit_begin = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
   const char **opts;
   int num_opts;
   CeedCallBackend(CeedJitGetOpts_Cuda(ceed, &opts, &num_opts));

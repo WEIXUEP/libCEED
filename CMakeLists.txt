@@ -332,6 +332,13 @@ install(FILES
 
 # Configure the focused CTest suite.
 if(BUILD_TESTING)
+  add_executable(jit-source-roots tests/jit-source-roots.cpp)
+  target_compile_features(jit-source-roots PRIVATE cxx_std_17)
+  target_link_libraries(jit-source-roots PRIVATE ceed)
+  foreach(_env CEED_JIT_SOURCE_ROOT FEM_JIT_SOURCE_DIR)
+    add_test(NAME jit-source-roots-${_env} COMMAND jit-source-roots "${PROJECT_BINARY_DIR}/roots-${_env}" ${_env})
+    set_tests_properties(jit-source-roots-${_env} PROPERTIES ENVIRONMENT_MODIFICATION "CEED_DEBUG=unset:;CEED_JIT_SOURCE_ROOT=unset:;FEM_JIT_SOURCE_DIR=unset:")
+  endforeach()
   if(CEED_WITH_CUDA)
     add_executable(cuda-jit-cache-benchmark tests/cuda-jit-cache-benchmark.cpp)
     target_compile_features(cuda-jit-cache-benchmark PRIVATE cxx_std_11)
@@ -342,7 +349,7 @@ if(BUILD_TESTING)
     add_test(NAME cuda-jit-cache-tests COMMAND cuda-jit-cache-tests unit "${PROJECT_BINARY_DIR}/cache-unit-tests")
   endif()
   # Focused, MSVC-compatible tests; the full Makefile suite includes C VLAs.
-  foreach(_test t000-ceed t001-ceed t010-config t011-ceed t011-code-protection t367-basis t527-operator)
+  foreach(_test t000-ceed t001-ceed t010-config t011-ceed t011-code-protection t366-basis t367-basis t527-operator)
     add_executable(${_test} "tests/${_test}.c")
     target_link_libraries(${_test} PRIVATE ceed)
     set_property(TARGET ${_test} PROPERTY C_STANDARD 11)

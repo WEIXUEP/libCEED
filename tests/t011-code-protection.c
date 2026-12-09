@@ -61,6 +61,12 @@ int main(int argc, char **argv) {
     }
 #elif defined(CEED_EMBEDDED_JIT)
     if (num_roots) printf("Embedded JIT retained a default filesystem root\n");
+    {
+      char *buffer = NULL;
+      CeedCall(CeedLoadSourceToBuffer(ceed, "ceed/jit-source/gallery/ceed-massapply.h", &buffer));
+      if (!buffer || !buffer[0]) printf("Deprecated loader did not read the encrypted source bundle\n");
+      CeedCall(CeedFree(&buffer));
+    }
 #else
     if (!num_roots) printf("Default JIT source root was unexpectedly removed\n");
 #endif

@@ -105,3 +105,8 @@ libCEED.includes
 *.csv
 
 .venv
+
+# Native CMake build entry points and regression consumers.
+!CMakeLists.txt
+!tests/cmake-consumer/CMakeLists.txt
+!tests/cmake-superbuild/CMakeLists.txt

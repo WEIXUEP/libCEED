@@ -2,6 +2,7 @@
 /// Test tensor basis apply against a reference contraction
 /// \test Test tensor basis apply against a reference contraction
 #include <ceed.h>
+#include <stdlib.h>
 #include <math.h>
 #include <stdio.h>
 
@@ -66,7 +67,10 @@ int main(int argc, char **argv) {
       for (CeedInt q = p - 1; q <= p + 1; q++) {
         for (CeedInt kind = MATRIX_SYMMETRIC; kind <= MATRIX_GENERAL; kind++) {
           CeedBasis  basis;
-          CeedScalar interp_1d[q * p], grad_1d[q * p], q_ref_1d[q], q_weight_1d[q];
+          CeedScalar *storage = calloc(2 * q * p + 2 * q, sizeof(*storage));
+          if (!storage) return 1;
+          CeedScalar *interp_1d = storage, *grad_1d = interp_1d + q * p;
+          CeedScalar *q_ref_1d = grad_1d + q * p, *q_weight_1d = q_ref_1d + q;
 
           BuildMatrix((MatrixKind)kind, q, p, interp_1d);
           // Note: Lagrange bases pair a symmetric interp with an antisymmetric grad
@@ -152,6 +156,7 @@ int main(int argc, char **argv) {
             CeedVectorDestroy(&v_without_split);
           }
           CeedBasisDestroy(&basis);
+          free(storage);
         }
       }
     }

@@ -56,19 +56,23 @@ int CeedCheckFilePath(Ceed ceed, const char *source_file_path, bool *is_valid) {
     return CEED_ERROR_SUCCESS;
   }
 #endif
+#ifndef CEED_EMBEDDED_JIT
   // Debug
   CeedDebug256(ceed, CEED_DEBUG_COLOR_SUCCESS, "Checking for source file: ");
   CeedDebug(ceed, "%s\n", source_file_path_only);
 
+#endif
   // Check for valid file path
   FILE *source_file;
   source_file = fopen(source_file_path_only, "rb");
   *is_valid   = source_file;
 
   if (*is_valid) {
+#ifndef CEED_EMBEDDED_JIT
     // Debug
     CeedDebug256(ceed, CEED_DEBUG_COLOR_SUCCESS, "Found JiT source file: ");
     CeedDebug(ceed, "%s\n", source_file_path_only);
+#endif
     fclose(source_file);
   }
 
@@ -96,12 +100,15 @@ int CeedCheckFilePath(Ceed ceed, const char *source_file_path, bool *is_valid) {
 **/
 static int CeedPathConcatenate(Ceed ceed, const char *base_file_path, const char *relative_file_path, char **new_file_path) {
   char  *last_slash  = strrchr(base_file_path, '/');
-  size_t base_length = (last_slash - base_file_path + 1), relative_length = strlen(relative_file_path),
+  const char *backslash = strrchr(base_file_path, '\\');
+  if (backslash && (!last_slash || backslash > last_slash)) last_slash = (char *)backslash;
+  size_t base_length = (last_slash ? (size_t)(last_slash - base_file_path + 1) : 0), relative_length = strlen(relative_file_path),
          new_file_path_length = base_length + relative_length + 1;
 
   CeedCall(CeedCalloc(new_file_path_length, new_file_path));
   memcpy(*new_file_path, base_file_path, base_length);
   memcpy(&((*new_file_path)[base_length]), relative_file_path, relative_length);
+  for (char *path = *new_file_path; *path; path++) if (*path == '\\') *path = '/';
   return CEED_ERROR_SUCCESS;
 }
 
@@ -116,9 +123,14 @@ static int CeedPathConcatenate(Ceed ceed, const char *base_file_path, const char
   @ref Backend
 **/
 int CeedGetJitRelativePath(const char *absolute_file_path, const char **relative_file_path) {
+#if defined(CEED_DISABLE_JIT_SOURCE) && CEED_DISABLE_JIT_SOURCE
+  *relative_file_path = NULL;
+  return CeedError(NULL, CEED_ERROR_UNSUPPORTED, "JIT source paths are disabled in this CPU-only protected build");
+#else
   *(relative_file_path) = strstr(absolute_file_path, "ceed/jit-source");
   CeedCheck(*relative_file_path, NULL, CEED_ERROR_MAJOR, "Couldn't find relative path including 'ceed/jit-source' for: %s", absolute_file_path);
   return CEED_ERROR_SUCCESS;
+#endif
 }
 
 /**
@@ -133,42 +145,46 @@ int CeedGetJitRelativePath(const char *absolute_file_path, const char **relative
   @ref Backend
 **/
 int CeedGetJitAbsolutePath(Ceed ceed, const char *relative_file_path, const char **absolute_file_path) {
+#if defined(CEED_DISABLE_JIT_SOURCE) && CEED_DISABLE_JIT_SOURCE
+  *absolute_file_path = NULL;
+  return CeedError(ceed, CEED_ERROR_UNSUPPORTED, "JIT source loading is disabled in this CPU-only protected build");
+#else
 #ifdef CEED_EMBEDDED_JIT
   bool embedded;
   CeedCall(CeedEmbeddedJitFind(ceed, relative_file_path, NULL, &embedded));
   if (embedded) return CeedStringAllocCopy(relative_file_path, (char **)absolute_file_path);
 #endif
   const char **jit_source_dirs;
-  CeedInt      num_source_dirs;
-
-  // Debug
-  CeedDebug256(ceed, CEED_DEBUG_COLOR_SUCCESS, "---------- Ceed JiT ----------\n");
-  CeedDebug256(ceed, CEED_DEBUG_COLOR_SUCCESS, "Relative JiT source file: ");
-  CeedDebug(ceed, "%s\n", relative_file_path);
-
+  CeedInt num_source_dirs;
+  char *searched_paths;
+  size_t searched_length = 0;
+  CeedCall(CeedStringAllocCopy("", &searched_paths));
   CeedCallBackend(CeedGetJitSourceRoots(ceed, &num_source_dirs, &jit_source_dirs));
   for (CeedInt i = 0; i < num_source_dirs; i++) {
     bool is_valid;
-
-    // Debug
-    CeedDebug256(ceed, CEED_DEBUG_COLOR_SUCCESS, "Checking JiT root: ");
-    CeedDebug(ceed, "%s\n", jit_source_dirs[i]);
-
-    // Build and check absolute path with current root
     CeedCall(CeedPathConcatenate(ceed, jit_source_dirs[i], relative_file_path, (char **)absolute_file_path));
     CeedCall(CeedCheckFilePath(ceed, *absolute_file_path, &is_valid));
-
     if (is_valid) {
       CeedCallBackend(CeedRestoreJitSourceRoots(ceed, &jit_source_dirs));
+      CeedCall(CeedFree(&searched_paths));
       return CEED_ERROR_SUCCESS;
     }
-    // LCOV_EXCL_START
-    else {
-      CeedCall(CeedFree(absolute_file_path));
-    }
-    // LCOV_EXCL_STOP
+    const size_t length = strlen(*absolute_file_path);
+    CeedCall(CeedRealloc(searched_length + length + 4, &searched_paths));
+    memcpy(searched_paths + searched_length, "\n  ", 3);
+    memcpy(searched_paths + searched_length + 3, *absolute_file_path, length + 1);
+    searched_length += length + 3;
+    CeedCall(CeedFree(absolute_file_path));
   }
-  // LCOV_EXCL_START
-  return CeedError(ceed, CEED_ERROR_MAJOR, "Couldn't find matching JiT source file: %s", relative_file_path);
-  // LCOV_EXCL_STOP
+  CeedCallBackend(CeedRestoreJitSourceRoots(ceed, &jit_source_dirs));
+#ifdef CEED_EMBEDDED_JIT
+  const int ierr = CeedError(ceed, CEED_ERROR_MAJOR, "Couldn't find matching JIT source in protected resources or explicit source roots");
+#else
+  const int ierr = CeedError(ceed, CEED_ERROR_MAJOR,
+      "Couldn't find matching JiT source file: %s\nSearched paths:%s\nAdditional roots: CEED_JIT_SOURCE_ROOT or FEM_JIT_SOURCE_DIR",
+      relative_file_path, searched_length ? searched_paths : " (none)");
+#endif
+  CeedCall(CeedFree(&searched_paths));
+  return ierr;
+#endif
 }

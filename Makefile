@@ -350,7 +350,7 @@ endif
 CFLAGS += $(if $(ASAN),$(AFLAGS))
 FFLAGS += $(if $(ASAN),$(AFLAGS))
 CEED_LDFLAGS += $(OMP_SIMD_FLAG) $(if $(ASAN),$(AFLAGS))
-CPPFLAGS += -I$(abspath ./include)
+CPPFLAGS += -I"$(call native_path,$(abspath ./include))"
 ifneq ($(CODE_PROTECTION),0)
   ifneq ($(CODE_PROTECTION),1)
     $(error CODE_PROTECTION must be 0 or 1 (got '$(CODE_PROTECTION)'))
@@ -392,6 +392,9 @@ libceed.a := $(LIBDIR)/libceed.$(STATIC_EXT)
 libceed := $(if $(STATIC),$(libceed.a),$(libceed.so))
 CEED_LIBS = -lceed
 BACKENDS_BUILTIN := /cpu/self/ref/serial /cpu/self/ref/blocked /cpu/self/opt/serial /cpu/self/opt/blocked /cpu/self/gen/serial /cpu/self/gen/blocked
+ifeq ($(IS_MSVC),1)
+BACKENDS_BUILTIN := $(filter-out /cpu/self/gen/%,$(BACKENDS_BUILTIN))
+endif
 BACKENDS_MAKE := $(BACKENDS_BUILTIN)
 PKGCONF ?= pkgconf
 pkgconf = $(shell env PKG_CONFIG_PATH=$(PKG_CONFIG_PATH) $(PKGCONF) $1 | $(SED) -e 's/^"//g' -e 's/"$$//g')
@@ -689,7 +692,11 @@ endif
 
 # Memcheck Backends
 MEMCHK_STATUS   = Disabled
+ifneq ($(IS_MSVC),1)
 MEMCHK         := $(shell echo "$(HASH)include <valgrind/memcheck.h>" | $(CC) $(CPPFLAGS) -E - >/dev/null 2>&1 && echo 1)
+else
+MEMCHK :=
+endif
 MEMCHK_BACKENDS = /cpu/self/memcheck/serial /cpu/self/memcheck/blocked
 ifeq ($(MEMCHK),1)
   CPPFLAGS += $(if $(filter 1,$(IS_MSVC)),-DCEED_BUILD_MEMCHECK)
@@ -715,12 +722,16 @@ endif
 
 # ARM SVE Backends
 SVE_STATUS   = Disabled
+ifneq ($(IS_MSVC),1)
 SVE         := $(shell printf '%s\n' \
   '$(HASH)include <arm_sve.h>' \
   '$(HASH)include <stdint.h>' \
   'void f32(float *v, const float *u, uint64_t n) { svbool_t p = svwhilelt_b32((uint64_t)0, n); svfloat32_t x = svld1_f32(p, u); svst1_f32(p, v, svmla_f32_m(p, x, x, x)); }' \
   'void f64(double *v, const double *u, uint64_t n) { svbool_t p = svwhilelt_b64((uint64_t)0, n); svfloat64_t x = svld1_f64(p, u); svst1_f64(p, v, svmla_f64_m(p, x, x, x)); }' \
   | $(CC) $(CPPFLAGS) $(filter-out --coverage,$(CFLAGS:-M%=)) -Werror -x c -c -o /dev/null - >/dev/null 2>&1 && echo 1)
+else
+SVE :=
+endif
 SVE_BACKENDS = /cpu/self/sve/serial /cpu/self/sve/blocked
 ifeq ($(SVE),1)
   SVE_STATUS = Enabled
@@ -732,6 +743,7 @@ endif
 # ARM SME Backends
 # Check the SME intrinsics and streaming/ZA attributes for the configured precision.
 SME_STATUS   = Disabled
+ifneq ($(IS_MSVC),1)
 SME         := $(shell printf '%s\n' \
   '$(HASH)include <ceed/types.h>' \
   '$(HASH)include <arm_sve.h>' \
@@ -754,6 +766,9 @@ SME         := $(shell printf '%s\n' \
   '$(HASH)endif' \
   '}' \
   | $(CC) $(CPPFLAGS) $(filter-out --coverage,$(CFLAGS:-M%=)) -x c -c -o /dev/null - >/dev/null 2>&1 && echo 1)
+else
+SME :=
+endif
 SME_BACKENDS = /cpu/self/sme/serial /cpu/self/sme/blocked
 ifeq ($(SME),1)
   SME_STATUS     = Enabled
@@ -1057,7 +1072,11 @@ else
 endif
 
 $(OBJDIR)/%.o : $(CURDIR)/%.cu | $$(@D)/.DIR
-	MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' $(NVCC) $(filter-out -Wno-unused-function, $(CPPFLAGS)) $(NVCCFLAGS) -c -o $@ "$(shell cygpath -w '$<')"
+ifeq ($(IS_MSVC),1)
+	MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' $(NVCC) $(filter-out -Wno-unused-function, $(CPPFLAGS)) $(NVCCFLAGS) -c -o $@ "$(call native_path,$(abspath $<))"
+else
+	$(call quiet,NVCC) $(CPPFLAGS) $(NVCCFLAGS) -c -o $@ $(abspath $<)
+endif
 
 $(OBJDIR)/%.o : $(CURDIR)/%.hip.cpp | $$(@D)/.DIR
 	$(call quiet,HIPCC) $(CPPFLAGS) $(HIPCCFLAGS) -c -o $@ $(abspath $<)
